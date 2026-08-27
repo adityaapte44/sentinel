@@ -28,6 +28,12 @@ build/
 # Docker/data
 *.pid
 
+# Local databases / task queue state
+*.db
+*.sqlite
+*.sqlite3
+celerybeat-schedule*
+
 # IDE
 .vscode/
 .idea/

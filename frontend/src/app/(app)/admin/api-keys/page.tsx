@@ -29,9 +29,13 @@ export default function ApiKeysPage() {
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
-    const result = await createKey.mutateAsync(name);
-    setNewKey(result.plaintext_key);
-    setName("");
+    try {
+      const result = await createKey.mutateAsync(name);
+      setNewKey(result.plaintext_key);
+      setName("");
+    } catch (err) {
+      toast({ title: "Failed to create key", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
   }
 
   function closeDialog() {
@@ -115,7 +119,7 @@ export default function ApiKeysPage() {
                     <TableCell className="text-muted-foreground">{k.last_used_at ? formatDateTime(k.last_used_at) : "Never"}</TableCell>
                     <TableCell>
                       {k.is_active && (
-                        <button onClick={() => revokeKey.mutate(k.id)} className="text-muted-foreground hover:text-destructive">
+                        <button onClick={() => revokeKey.mutate(k.id, { onError: (err) => toast({ title: "Failed to revoke key", description: err.message, variant: "destructive" }) })} className="text-muted-foreground hover:text-destructive">
                           <Trash2 className="h-4 w-4" />
                         </button>
                       )}

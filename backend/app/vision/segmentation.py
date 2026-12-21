@@ -30,13 +30,21 @@ class ClassicalSegmenter:
             x2, y2 = min(w, x2), min(h, y2)
             if x2 - x1 < 4 or y2 - y1 < 4:
                 continue
+            # Only the box and its surroundings matter; running on the full frame
+            # takes seconds per detection.
+            pad = min(max(10, (x2 - x1) // 10, (y2 - y1) // 10), 64)
+            left, top = max(0, x1 - pad), max(0, y1 - pad)
+            region = image[top:min(h, y2 + pad), left:min(w, x2 + pad)].copy()
             try:
-                mask = np.zeros((h, w), np.uint8)
+                mask = np.zeros(region.shape[:2], np.uint8)
                 bgd_model = np.zeros((1, 65), np.float64)
                 fgd_model = np.zeros((1, 65), np.float64)
-                rect = (x1, y1, x2 - x1, y2 - y1)
-                cv2.grabCut(image, mask, rect, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_RECT)
-                binary_mask = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1, 0).astype(bool)
+                rect = (x1 - left, y1 - top, x2 - x1, y2 - y1)
+                cv2.grabCut(region, mask, rect, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_RECT)
+                binary_mask = np.zeros((h, w), bool)
+                binary_mask[top:top + region.shape[0], left:left + region.shape[1]] = (
+                    (mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD)
+                )
                 det.mask = binary_mask
             except cv2.error:
                 logger.warning("GrabCut failed for detection bbox, keeping box-only region")

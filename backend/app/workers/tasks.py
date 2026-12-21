@@ -9,10 +9,11 @@ import logging
 import tempfile
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import cv2
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.core.config import settings
 from app.db.session import SessionLocal
@@ -38,43 +39,56 @@ from app.workers.celery_app import celery_app
 logger = logging.getLogger(__name__)
 
 
+class UnreadableMediaError(Exception):
+    """The file downloaded fine but can't be decoded, so retrying won't help."""
+
+
 @celery_app.task(name="sentinel.extract_frames", bind=True, max_retries=2)
 def extract_frames_task(self, media_id: str):
     db = SessionLocal()
     try:
         media = db.get(Media, uuid.UUID(media_id))
-        if media is None:
+        if media is None or media.status == MediaStatus.PROCESSED:
             return
+        inspection_id = media.inspection_id
         media.status = MediaStatus.PROCESSING
+        # A previous attempt may have saved some frames before failing.
+        db.execute(delete(Frame).where(Frame.media_id == media.id))
         db.commit()
 
-        with tempfile.NamedTemporaryFile(suffix="_" + media.original_filename) as tmp:
+        with tempfile.NamedTemporaryFile(suffix=Path(media.original_filename).suffix) as tmp:
             storage.download_to_file(media.s3_key, tmp.name)
 
             if media.media_type.value in ("photo", "image_360"):
                 image = cv2.imread(tmp.name)
-                if image is not None:
-                    _save_frame(db, media, frame_index=0, timestamp_seconds=0.0, image=image)
-            else:
-                _extract_video_frames(db, media, tmp.name)
+                if image is None:
+                    raise UnreadableMediaError(f"Could not read {media.original_filename} as an image")
+                _save_frame(db, media, frame_index=0, timestamp_seconds=0.0, image=image)
+            elif _extract_video_frames(db, media, tmp.name) == 0:
+                raise UnreadableMediaError(f"Could not read any frames from {media.original_filename}")
 
         media.status = MediaStatus.PROCESSED
         db.commit()
-
-        _maybe_start_analysis(media.inspection_id)
     except Exception as exc:
         logger.exception("extract_frames_task failed for media %s", media_id)
+        db.rollback()
+        if not isinstance(exc, UnreadableMediaError) and self.request.retries < self.max_retries:
+            raise self.retry(exc=exc, countdown=30)
         media = db.get(Media, uuid.UUID(media_id))
-        if media:
-            media.status = MediaStatus.FAILED
-            media.error_message = str(exc)
-            db.commit()
-        raise self.retry(exc=exc, countdown=30)
+        if media is None:
+            return
+        inspection_id = media.inspection_id
+        media.status = MediaStatus.FAILED
+        media.error_message = str(exc)[:2000]
+        db.commit()
     finally:
         db.close()
 
+    _maybe_start_analysis(inspection_id)
 
-def _extract_video_frames(db, media: Media, local_path: str) -> None:
+
+def _extract_video_frames(db, media: Media, local_path: str) -> int:
+    """Saves sampled frames and returns how many there were."""
     cap = cv2.VideoCapture(local_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     sample_every_n = max(1, round(fps / settings.FRAME_SAMPLE_FPS))
@@ -93,6 +107,7 @@ def _extract_video_frames(db, media: Media, local_path: str) -> None:
     cap.release()
 
     media.duration_seconds = frame_index / fps if fps else None
+    return saved_index
 
 
 def _save_frame(db, media: Media, *, frame_index: int, timestamp_seconds: float, image: np.ndarray) -> Frame:
@@ -117,21 +132,55 @@ def _save_frame(db, media: Media, *, frame_index: int, timestamp_seconds: float,
 
 
 def _maybe_start_analysis(inspection_id: uuid.UUID) -> None:
+    """Queues analysis once no completed upload is still being extracted.
+
+    Media still in UPLOADED never had its upload completed, so it is not waited
+    for. If it does complete later, the inspection is simply analyzed again.
+    """
     db = SessionLocal()
     try:
-        pending = db.execute(
-            select(Media).where(
-                Media.inspection_id == inspection_id,
-                Media.status.in_([MediaStatus.UPLOADED, MediaStatus.PROCESSING]),
-            )
-        ).scalars().all()
-        if not pending:
+        # Lock the row so that files finishing together queue one analysis, not two.
+        inspection = db.get(Inspection, inspection_id, with_for_update=True)
+        if inspection is None or inspection.status == InspectionStatus.ANALYZING:
+            return  # a running analysis checks for late files before it completes
+
+        media = db.execute(select(Media).where(Media.inspection_id == inspection_id)).scalars().all()
+        if any(m.status == MediaStatus.PROCESSING for m in media):
+            return
+
+        if any(m.status == MediaStatus.PROCESSED for m in media):
+            inspection.status = InspectionStatus.ANALYZING
+            db.commit()
             analyze_inspection_task.delay(str(inspection_id))
+        else:
+            errors = [m.error_message for m in media if m.status == MediaStatus.FAILED and m.error_message]
+            inspection.status = InspectionStatus.FAILED
+            inspection.error_message = "; ".join(errors)[:2000]
+            db.commit()
     finally:
         db.close()
 
 
-SEVERITY_RISK_FLOOR = {"critical": 85, "high": 60, "medium": 30, "low": 5}
+def _clear_previous_results(db, inspection_id: uuid.UUID) -> None:
+    """Analysis covers all of an inspection's media, so a re-run replaces earlier results."""
+    frame_ids = select(Frame.id).join(Media, Media.id == Frame.media_id).where(Media.inspection_id == inspection_id)
+    db.execute(delete(Detection).where(Detection.frame_id.in_(frame_ids)).execution_options(synchronize_session=False))
+    db.execute(delete(Defect).where(Defect.inspection_id == inspection_id))
+    db.execute(delete(Report).where(Report.inspection_id == inspection_id))
+    db.commit()
+
+
+def _fit(text: str | None, max_chars: int) -> str | None:
+    """Model output has no length limit but the columns do."""
+    return text[:max_chars] if text else text
+
+
+def _crop(image: np.ndarray, bbox) -> np.ndarray:
+    """The detection plus some surroundings, so the Vision Agent knows which finding it is judging."""
+    h, w = image.shape[:2]
+    x1, y1, x2, y2 = bbox.to_pixels(w, h)
+    pad = max(64, (x2 - x1) // 4, (y2 - y1) // 4)
+    return image[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad]
 
 
 @celery_app.task(name="sentinel.analyze_inspection", bind=True, max_retries=1)
@@ -145,12 +194,17 @@ def analyze_inspection_task(self, inspection_id: str):
             return
         inspection.status = InspectionStatus.ANALYZING
         inspection.started_at = inspection.started_at or datetime.now(timezone.utc)
+        inspection.error_message = None
         db.commit()
+        _clear_previous_results(db, inspection.id)
 
         asset = db.get(Asset, inspection.asset_id)
         pipeline = FramePipeline()
 
-        media_items = db.execute(select(Media).where(Media.inspection_id == inspection.id)).scalars().all()
+        media_items = db.execute(
+            select(Media).where(Media.inspection_id == inspection.id, Media.status == MediaStatus.PROCESSED)
+        ).scalars().all()
+        analyzed_media_ids = {m.id for m in media_items}
 
         candidates: dict[str, dict] = {}
         for media in media_items:
@@ -206,7 +260,9 @@ def analyze_inspection_task(self, inspection_id: str):
                         entry["representative_confidence"] = det.confidence
                         entry["representative_frame_id"] = str(frame.id)
                         entry["measurements"] = det.measurements
-                        _, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                        _, buf = cv2.imencode(
+                            ".jpg", _crop(image, det.bbox), [cv2.IMWRITE_JPEG_QUALITY, 85]
+                        )
                         entry["representative_image_url"] = (
                             "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
                         )
@@ -231,13 +287,13 @@ def analyze_inspection_task(self, inspection_id: str):
             defect = Defect(
                 inspection_id=inspection.id,
                 asset_id=inspection.asset_id,
-                damage_type=c.get("damage_type", "other"),
+                damage_type=c["damage_type"] if c.get("damage_type") in _DAMAGE_TYPE_VALUES else "other",
                 severity=c.get("severity", "medium"),
                 status=DefectStatus.OPEN,
-                title=c.get("title") or c.get("damage_type", "Defect").replace("_", " ").title(),
-                description=c.get("description"),
-                recommended_action=c.get("recommended_action"),
-                compliance_notes=c.get("compliance_notes"),
+                title=_fit(c.get("title") or c.get("damage_type", "Defect").replace("_", " ").title(), 255),
+                description=_fit(c.get("description"), 4000),
+                recommended_action=_fit(c.get("recommended_action"), 2000),
+                compliance_notes=_fit(c.get("compliance_notes"), 2000),
                 estimated_repair_cost_usd=c.get("estimated_repair_cost_usd"),
                 priority_rank=c.get("priority_rank"),
                 confidence=c.get("confidence"),
@@ -255,7 +311,6 @@ def analyze_inspection_task(self, inspection_id: str):
             defect_rows.append(defect)
         db.commit()
 
-        inspection.status = InspectionStatus.COMPLETED
         inspection.completed_at = datetime.now(timezone.utc)
         inspection.overall_risk_score = result_state.get("overall_risk_score", 0.0)
         inspection.summary = {
@@ -263,7 +318,6 @@ def analyze_inspection_task(self, inspection_id: str):
             "defect_count": len(defect_rows),
             "critical_count": sum(1 for d in defect_rows if d.severity.value == "critical"),
         }
-        db.commit()
 
         pdf_bytes = render_report_pdf(
             asset_name=asset.name if asset else "Unknown Asset",
@@ -291,12 +345,29 @@ def analyze_inspection_task(self, inspection_id: str):
 
         report = Report(
             inspection_id=inspection.id,
-            executive_summary=result_state.get("executive_summary", ""),
+            executive_summary=_fit(result_state.get("executive_summary", ""), 8000),
             risk_score=inspection.overall_risk_score,
             sections=result_state.get("report_sections", {}),
             pdf_s3_key=pdf_key,
         )
         db.add(report)
+
+        # The results only become visible as COMPLETED together with their report. Files
+        # that finished extracting in the meantime need another pass over everything.
+        db.flush()
+        db.refresh(inspection, attribute_names=["status"], with_for_update=True)
+        late_media = db.execute(
+            select(Media.id).where(
+                Media.inspection_id == inspection.id,
+                Media.status == MediaStatus.PROCESSED,
+                Media.id.not_in(analyzed_media_ids),
+            )
+        ).first()
+        if late_media:
+            db.commit()
+            analyze_inspection_task.delay(str(inspection.id))
+            return
+        inspection.status = InspectionStatus.COMPLETED
 
         if inspection.inspector_id:
             db.add(
@@ -324,10 +395,11 @@ def analyze_inspection_task(self, inspection_id: str):
 
     except Exception as exc:
         logger.exception("analyze_inspection_task failed for inspection %s", inspection_id)
+        db.rollback()
         inspection = db.get(Inspection, uuid.UUID(inspection_id))
         if inspection:
             inspection.status = InspectionStatus.FAILED
-            inspection.error_message = str(exc)
+            inspection.error_message = str(exc)[:2000]
             db.commit()
         raise
     finally:
@@ -358,8 +430,10 @@ def ingest_document_task(document_id: str):
             return
         raw = storage.download_bytes(document.s3_key)
 
-        text = _extract_text(document.s3_key, raw)
+        text = _extract_text(document.s3_key, raw).replace("\x00", "")  # Postgres rejects NUL in text
         chunks = chunk_text(text)
+        if not chunks:
+            raise ValueError("No text found in document (scanned PDFs need OCR first)")
         embeddings = embed_texts(chunks)
 
         for i, (content, embedding) in enumerate(zip(chunks, embeddings)):
@@ -369,6 +443,7 @@ def ingest_document_task(document_id: str):
         db.commit()
     except Exception as exc:
         logger.exception("ingest_document_task failed for document %s", document_id)
+        db.rollback()
         document = db.get(Document, uuid.UUID(document_id))
         if document:
             document.status = "failed"

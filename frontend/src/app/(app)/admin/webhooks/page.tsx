@@ -14,11 +14,13 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/components/ui/toast";
 import { useCreateWebhook, useDeleteWebhook, useWebhooks } from "@/lib/hooks/use-enterprise";
 
 const EVENT_TYPES = ["inspection.completed", "defect.critical", "report.ready", "asset.created"];
 
 export default function WebhooksPage() {
+  const { toast } = useToast();
   const { data: webhooks } = useWebhooks();
   const createWebhook = useCreateWebhook();
   const deleteWebhook = useDeleteWebhook();
@@ -29,9 +31,13 @@ export default function WebhooksPage() {
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
-    await createWebhook.mutateAsync({ url, event_types: events });
-    setOpen(false);
-    setUrl("");
+    try {
+      await createWebhook.mutateAsync({ url, event_types: events });
+      setOpen(false);
+      setUrl("");
+    } catch (err) {
+      toast({ title: "Failed to create webhook", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
   }
 
   return (
@@ -113,7 +119,7 @@ export default function WebhooksPage() {
                       <Badge variant={w.is_active ? "success" : "destructive"}>{w.is_active ? "Active" : "Disabled"}</Badge>
                     </TableCell>
                     <TableCell>
-                      <button onClick={() => deleteWebhook.mutate(w.id)} className="text-muted-foreground hover:text-destructive">
+                      <button onClick={() => deleteWebhook.mutate(w.id, { onError: (err) => toast({ title: "Failed to delete webhook", description: err.message, variant: "destructive" }) })} className="text-muted-foreground hover:text-destructive">
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </TableCell>

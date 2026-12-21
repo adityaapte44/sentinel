@@ -1,6 +1,8 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from openai import OpenAIError
 from sqlalchemy.orm import Session
 
 from app.agents.llm import run_text
@@ -16,6 +18,10 @@ from app.services.audit import log_action
 from app.workers.tasks import ingest_document_task
 
 router = APIRouter(prefix="/documents", tags=["documents", "rag"])
+
+logger = logging.getLogger(__name__)
+
+MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 
 
 @router.get("", response_model=list[DocumentOut])
@@ -33,7 +39,9 @@ async def upload_document(
 ):
     """Upload an engineering manual, inspection standard, OSHA doc, ASTM standard,
     bridge manual, building code, or maintenance procedure for RAG indexing."""
-    content = await file.read()
+    content = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(content) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Document is larger than 50 MB")
     key = storage.build_key("documents", str(current_user.org_id), f"{uuid.uuid4()}-{file.filename}")
     storage.upload_bytes(key, content, file.content_type or "application/octet-stream")
 
@@ -75,6 +83,16 @@ def query_documents(
     current_user: User = Depends(get_current_user),
 ):
     """Answers a question grounded in the org's uploaded standards/manuals via RAG."""
+    try:
+        return _answer(db, payload, current_user)
+    except OpenAIError as exc:
+        logger.exception("RAG query failed")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "The AI service is unavailable. Check that OPENAI_API_KEY is set and valid."
+        ) from exc
+
+
+def _answer(db: Session, payload: RagQueryRequest, current_user: User) -> RagQueryResponse:
     chunks = retrieve_chunks(
         db, org_id=current_user.org_id, query=payload.question, doc_types=payload.doc_types, top_k=payload.top_k
     )

@@ -81,6 +81,10 @@ class DefectStatus(str, enum.Enum):
     DISMISSED = "dismissed"
 
 
+# Dealt with, so no longer counted as an open problem.
+CLOSED_DEFECT_STATUSES = (DefectStatus.REPAIRED, DefectStatus.DISMISSED)
+
+
 class DocumentType(str, enum.Enum):
     ENGINEERING_MANUAL = "engineering_manual"
     INSPECTION_STANDARD = "inspection_standard"

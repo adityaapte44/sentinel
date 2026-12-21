@@ -8,10 +8,10 @@ from botocore.client import Config as BotoConfig
 from app.core.config import settings
 
 
-def _client():
+def _client(endpoint_url: str | None = None):
     return boto3.client(
         "s3",
-        endpoint_url=settings.S3_ENDPOINT_URL,
+        endpoint_url=endpoint_url or settings.S3_ENDPOINT_URL,
         aws_access_key_id=settings.S3_ACCESS_KEY,
         aws_secret_access_key=settings.S3_SECRET_KEY,
         region_name=settings.S3_REGION,
@@ -36,7 +36,7 @@ def new_media_key(org_id: uuid.UUID, inspection_id: uuid.UUID, filename: str) ->
 
 
 def presigned_put_url(key: str, content_type: str, expires_seconds: int = 3600) -> str:
-    return _client().generate_presigned_url(
+    return _client(settings.S3_PUBLIC_URL).generate_presigned_url(
         "put_object",
         Params={"Bucket": settings.S3_BUCKET, "Key": key, "ContentType": content_type},
         ExpiresIn=expires_seconds,
@@ -46,7 +46,7 @@ def presigned_put_url(key: str, content_type: str, expires_seconds: int = 3600) 
 def presigned_get_url(key: str, expires_seconds: int = 3600) -> str:
     if not key:
         return ""
-    return _client().generate_presigned_url(
+    return _client(settings.S3_PUBLIC_URL).generate_presigned_url(
         "get_object",
         Params={"Bucket": settings.S3_BUCKET, "Key": key},
         ExpiresIn=expires_seconds,

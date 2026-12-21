@@ -1,6 +1,8 @@
 "use client";
 
+import { useEffect } from "react";
 import { useParams } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { Download, Loader2 } from "lucide-react";
 
 import { Topbar } from "@/components/layout/topbar";
@@ -10,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Progress } from "@/components/ui/progress";
+import { useToast } from "@/components/ui/toast";
 import { FrameExplorer } from "@/components/inspections/frame-explorer";
 import { DefectsTable } from "@/components/inspections/defects-table";
 import { useInspection, useInspectionFrames, useInspectionMedia } from "@/lib/hooks/use-inspections";
@@ -24,14 +27,35 @@ const STATUS_PROGRESS: Record<string, number> = { pending: 10, uploading: 25, pr
 
 export default function InspectionDetailPage() {
   const params = useParams<{ id: string }>();
-  const { data: inspection, isLoading } = useInspection(params.id);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const { data: inspection, error } = useInspection(params.id);
   const { data: asset } = useAsset(inspection?.asset_id);
   const { data: media } = useInspectionMedia(params.id);
   const { data: frames } = useInspectionFrames(params.id);
   const { data: defects } = useDefects({ inspection_id: params.id });
   const { data: report } = useReport(params.id);
 
-  if (isLoading || !inspection) {
+  // Only the inspection itself is polled, so refresh its results whenever its status moves on.
+  const status = inspection?.status;
+  useEffect(() => {
+    if (!status) return;
+    queryClient.invalidateQueries({ queryKey: ["inspections", params.id, "frames"] });
+    queryClient.invalidateQueries({ queryKey: ["inspections", params.id, "media"] });
+    queryClient.invalidateQueries({ queryKey: ["defects"] });
+    queryClient.invalidateQueries({ queryKey: ["reports", "inspection", params.id] });
+  }, [status, params.id, queryClient]);
+
+  if (error && !inspection) {
+    return (
+      <div>
+        <Topbar title="Inspection" />
+        <main className="p-6 text-sm text-muted-foreground">Could not load this inspection: {error.message}</main>
+      </div>
+    );
+  }
+
+  if (!inspection) {
     return (
       <div>
         <Topbar title="Inspection" />
@@ -59,8 +83,13 @@ export default function InspectionDetailPage() {
                 // Open the tab synchronously (within the click's user-gesture) so
                 // popup blockers don't reject it once the URL fetch resolves later.
                 const tab = window.open("", "_blank");
-                const url = await getReportDownloadUrl(report.id);
-                if (tab) tab.location.href = url;
+                try {
+                  const url = await getReportDownloadUrl(report.id);
+                  if (tab) tab.location.href = url;
+                } catch (err) {
+                  tab?.close();
+                  toast({ title: "Download failed", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+                }
               }}
             >
               <Download className="h-4 w-4" /> Download PDF Report

@@ -96,7 +96,7 @@ export default function KnowledgeBasePage() {
                     <Badge variant={doc.status === "indexed" ? "success" : doc.status === "failed" ? "destructive" : "secondary"}>
                       {doc.status}
                     </Badge>
-                    <button onClick={() => deleteDocument.mutate(doc.id)} className="text-muted-foreground hover:text-destructive">
+                    <button onClick={() => deleteDocument.mutate(doc.id, { onError: (err) => toast({ title: "Failed to delete document", description: err.message, variant: "destructive" }) })} className="text-muted-foreground hover:text-destructive">
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>

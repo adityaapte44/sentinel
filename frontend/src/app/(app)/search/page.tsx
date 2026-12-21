@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
 import { SeverityBadge } from "@/components/ui/severity-badge";
 import { api } from "@/lib/api";
 import { useAssets } from "@/lib/hooks/use-assets";
@@ -21,6 +22,7 @@ import { formatCurrency, formatDateTime } from "@/lib/utils";
 import type { DamageType, Defect, Inspection, Severity } from "@/lib/types";
 
 export default function SearchPage() {
+  const { toast } = useToast();
   const { data: assets } = useAssets();
   const [assetId, setAssetId] = useState<string>("all");
   const [damageType, setDamageType] = useState<DamageType | "all">("all");
@@ -52,7 +54,11 @@ export default function SearchPage() {
         title="Search"
         description="Find inspections and defects across your entire fleet"
         actions={
-          <Button variant="outline" size="sm" onClick={() => exportDefectsCsv()}>
+          <Button variant="outline" size="sm" onClick={() =>
+              exportDefectsCsv().catch((err: Error) =>
+                toast({ title: "Export failed", description: err.message, variant: "destructive" })
+              )
+            }>
             <Download className="h-4 w-4" /> Export CSV
           </Button>
         }

@@ -1,15 +1,20 @@
 """Text chunking + OpenAI embeddings for the RAG document pipeline."""
 import re
 
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 
 from app.core.config import settings
+
+# A long manual exceeds OpenAI's per-request token limit if sent all at once.
+EMBEDDING_BATCH_SIZE = 100
 
 _client: OpenAI | None = None
 
 
 def get_openai_client() -> OpenAI:
     global _client
+    if not settings.OPENAI_API_KEY:
+        raise OpenAIError("OPENAI_API_KEY is not set")
     if _client is None:
         _client = OpenAI(api_key=settings.OPENAI_API_KEY)
     return _client
@@ -43,8 +48,13 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
     client = get_openai_client()
-    response = client.embeddings.create(model=settings.OPENAI_EMBEDDING_MODEL, input=texts)
-    return [d.embedding for d in response.data]
+    embeddings: list[list[float]] = []
+    for i in range(0, len(texts), EMBEDDING_BATCH_SIZE):
+        response = client.embeddings.create(
+            model=settings.OPENAI_EMBEDDING_MODEL, input=texts[i : i + EMBEDDING_BATCH_SIZE]
+        )
+        embeddings.extend(d.embedding for d in response.data)
+    return embeddings
 
 
 def embed_text(text: str) -> list[float]:

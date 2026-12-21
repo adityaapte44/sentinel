@@ -1,8 +1,18 @@
 import uuid
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
 
 from app.models.enums import UserRole
+
+
+def _fits_bcrypt(password: str) -> str:
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("Password must be at most 72 bytes")
+    return password
+
+
+Password = Annotated[str, Field(min_length=8), AfterValidator(_fits_bcrypt)]
 
 
 class Token(BaseModel):
@@ -12,7 +22,7 @@ class Token(BaseModel):
 
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str
+    password: Password
     full_name: str
     role: UserRole = UserRole.INSPECTOR
 
@@ -31,5 +41,5 @@ class UserOut(BaseModel):
 class OrgSignup(BaseModel):
     org_name: str
     admin_email: EmailStr
-    admin_password: str
+    admin_password: Password
     admin_full_name: str

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import get_current_user, get_db
 from app.models.asset import Asset
 from app.models.defect import Defect
-from app.models.enums import DefectStatus, Severity
+from app.models.enums import CLOSED_DEFECT_STATUSES, Severity
 from app.models.inspection import Inspection
 from app.models.user import User
 
@@ -22,10 +22,10 @@ def dashboard_summary(db: Session = Depends(get_db), current_user: User = Depend
     total_assets = db.query(func.count(Asset.id)).filter(Asset.org_id == org_id).scalar()
     total_inspections = db.query(func.count(Inspection.id)).filter(Inspection.org_id == org_id).scalar()
     open_defects = db.query(func.count(Defect.id)).join(Inspection, Inspection.id == Defect.inspection_id).filter(
-        Inspection.org_id == org_id, Defect.status != DefectStatus.REPAIRED
+        Inspection.org_id == org_id, Defect.status.not_in(CLOSED_DEFECT_STATUSES)
     ).scalar()
     critical_defects = db.query(func.count(Defect.id)).join(Inspection, Inspection.id == Defect.inspection_id).filter(
-        Inspection.org_id == org_id, Defect.severity == Severity.CRITICAL, Defect.status != DefectStatus.REPAIRED
+        Inspection.org_id == org_id, Defect.severity == Severity.CRITICAL, Defect.status.not_in(CLOSED_DEFECT_STATUSES)
     ).scalar()
     avg_risk = db.query(func.avg(Inspection.overall_risk_score)).filter(Inspection.org_id == org_id).scalar()
 

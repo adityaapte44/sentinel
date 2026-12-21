@@ -37,8 +37,10 @@ def vision_agent_node(state: InspectionAnalysisState) -> dict:
             )
             c["description"] = result["description"]
             c["confidence"] = float(result["visual_confidence"])
-            if result["is_genuine_defect"]:
-                c["damage_type"] = result["confirmed_damage_type"]
+            if not result["is_genuine_defect"]:
+                logger.info("Vision agent rejected candidate %s: %s", c.get("tracking_id"), result["description"])
+                continue
+            c["damage_type"] = result["confirmed_damage_type"]
         except Exception:
             logger.exception("vision_agent_node failed for candidate %s", c.get("tracking_id"))
         updated.append(c)
@@ -174,6 +176,7 @@ def compliance_agent_node(db: Session):
                     c["compliance_notes"] = result["compliance_notes"]
             except Exception:
                 logger.exception("compliance_agent_node failed for candidate %s", c.get("tracking_id"))
+                db.rollback()  # retrieval shares this session; a failed query would poison it
                 c.setdefault("compliance_notes", "Compliance check unavailable.")
             updated.append(c)
         return {"candidates": updated}

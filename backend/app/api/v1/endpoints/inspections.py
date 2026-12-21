@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, get_db, require_min_role
+from app.models.asset import Asset
 from app.models.enums import InspectionStatus, MediaStatus, UserRole
 from app.models.frame import Frame
 from app.models.inspection import Inspection
@@ -18,6 +19,15 @@ from app.services.audit import log_action
 from app.workers.tasks import extract_frames_task
 
 router = APIRouter(prefix="/inspections", tags=["inspections"])
+
+
+def _get_org_inspection(db: Session, inspection_id: uuid.UUID, user: User) -> Inspection:
+    inspection = db.query(Inspection).filter(
+        Inspection.id == inspection_id, Inspection.org_id == user.org_id
+    ).first()
+    if not inspection:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Inspection not found")
+    return inspection
 
 
 @router.get("", response_model=list[InspectionOut])
@@ -41,6 +51,9 @@ def create_inspection(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_min_role(UserRole.INSPECTOR)),
 ):
+    if not db.query(Asset.id).filter(Asset.id == payload.asset_id, Asset.org_id == current_user.org_id).first():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Asset not found")
+
     inspection = Inspection(
         org_id=current_user.org_id,
         asset_id=payload.asset_id,
@@ -58,11 +71,7 @@ def create_inspection(
 
 @router.get("/{inspection_id}", response_model=InspectionOut)
 def get_inspection(inspection_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    inspection = db.query(Inspection).filter(
-        Inspection.id == inspection_id, Inspection.org_id == current_user.org_id
-    ).first()
-    if not inspection:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Inspection not found")
+    inspection = _get_org_inspection(db, inspection_id, current_user)
     return inspection
 
 
@@ -73,11 +82,7 @@ def request_upload(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_min_role(UserRole.INSPECTOR)),
 ):
-    inspection = db.query(Inspection).filter(
-        Inspection.id == inspection_id, Inspection.org_id == current_user.org_id
-    ).first()
-    if not inspection:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Inspection not found")
+    inspection = _get_org_inspection(db, inspection_id, current_user)
 
     key = storage.new_media_key(current_user.org_id, inspection.id, payload.filename)
     media = Media(
@@ -106,14 +111,19 @@ def complete_upload(
     current_user: User = Depends(require_min_role(UserRole.INSPECTOR)),
 ):
     """Called by the client once the presigned PUT finishes; kicks off frame extraction."""
+    inspection = _get_org_inspection(db, inspection_id, current_user)
     media = db.query(Media).filter(Media.id == media_id, Media.inspection_id == inspection_id).first()
     if not media:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Media not found")
 
-    inspection = db.get(Inspection, inspection_id)
-    if inspection.status == InspectionStatus.PENDING:
+    if media.status != MediaStatus.UPLOADED:
+        return media  # already being processed; extracting twice would duplicate its frames
+
+    media.status = MediaStatus.PROCESSING
+    if inspection.status != InspectionStatus.ANALYZING:
         inspection.status = InspectionStatus.PROCESSING
-        db.commit()
+        inspection.error_message = None
+    db.commit()
 
     extract_frames_task.delay(str(media.id))
     log_action(db, user=current_user, action="media.upload_complete", resource_type="media", resource_id=str(media.id))
@@ -122,11 +132,13 @@ def complete_upload(
 
 @router.get("/{inspection_id}/media", response_model=list[MediaOut])
 def list_media(inspection_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    _get_org_inspection(db, inspection_id, current_user)
     return db.query(Media).filter(Media.inspection_id == inspection_id).all()
 
 
 @router.get("/{inspection_id}/frames", response_model=list[FrameOut])
 def list_frames(inspection_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    _get_org_inspection(db, inspection_id, current_user)
     media_ids = [m.id for m in db.query(Media.id).filter(Media.inspection_id == inspection_id).all()]
     frames = db.query(Frame).filter(Frame.media_id.in_(media_ids)).order_by(Frame.timestamp_seconds).all()
     results = []

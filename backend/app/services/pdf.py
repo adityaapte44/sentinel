@@ -1,5 +1,6 @@
 """Renders a Report into a branded PDF using ReportLab."""
 import io
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -26,6 +27,8 @@ SEVERITY_COLORS = {
 }
 
 
+# Paragraph() parses its text as markup, and <img src> there makes the server
+# fetch the URL, so every user- or LLM-supplied value must go through escape().
 def render_report_pdf(
     *,
     asset_name: str,
@@ -53,18 +56,18 @@ def render_report_pdf(
 
     story = [
         Paragraph("SENTINEL", ParagraphStyle("Brand", parent=styles["Normal"], textColor=ACCENT, fontSize=12, spaceAfter=4)),
-        Paragraph(f"Inspection Report — {asset_name}", title_style),
-        Paragraph(f"{inspection_title} &nbsp;|&nbsp; Inspected: {inspected_at}", muted),
+        Paragraph(f"Inspection Report — {escape(asset_name)}", title_style),
+        Paragraph(f"{escape(inspection_title)} &nbsp;|&nbsp; Inspected: {inspected_at}", muted),
         Spacer(1, 16),
         Paragraph("Executive Summary", h2),
-        Paragraph(executive_summary or "No summary available.", body),
+        Paragraph(escape(executive_summary or "No summary available."), body),
         Spacer(1, 8),
     ]
 
     if risk_score is not None:
         story.append(Paragraph(f"<b>Overall Risk Score:</b> {risk_score:.1f} / 100", body))
 
-    story.append(Paragraph("Detected Defects & Priority Ranking", h2))
+    story.append(Paragraph("Detected Defects &amp; Priority Ranking", h2))
 
     if defects:
         rows = [["#", "Type", "Severity", "Confidence", "Est. Cost", "Recommended Action"]]
@@ -100,14 +103,14 @@ def render_report_pdf(
     story.append(PageBreak())
     story.append(Paragraph("Detailed Findings", h2))
     for i, d in enumerate(defects, start=1):
-        story.append(Paragraph(f"{i}. {d.get('title', d.get('damage_type', 'Finding'))}", styles["Heading3"]))
-        story.append(Paragraph(d.get("description") or "-", body))
+        story.append(Paragraph(f"{i}. {escape(d.get('title') or d.get('damage_type') or 'Finding')}", styles["Heading3"]))
+        story.append(Paragraph(escape(d.get("description") or "-"), body))
         m = d.get("measurements") or {}
         if m:
             measure_str = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in m.items())
-            story.append(Paragraph(f"<i>Measurements — {measure_str}</i>", muted))
+            story.append(Paragraph(f"<i>Measurements — {escape(measure_str)}</i>", muted))
         if d.get("compliance_notes"):
-            story.append(Paragraph(f"<b>Compliance:</b> {d['compliance_notes']}", body))
+            story.append(Paragraph(f"<b>Compliance:</b> {escape(d['compliance_notes'])}", body))
         story.append(Spacer(1, 10))
 
     doc.build(story)

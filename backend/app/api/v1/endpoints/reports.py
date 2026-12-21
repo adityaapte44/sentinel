@@ -29,7 +29,12 @@ def get_report_for_inspection(inspection_id: uuid.UUID, db: Session = Depends(ge
 
 @router.get("/{report_id}/download-url")
 def get_download_url(report_id: uuid.UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    report = db.query(Report).filter(Report.id == report_id).first()
+    report = (
+        db.query(Report)
+        .join(Inspection, Inspection.id == Report.inspection_id)
+        .filter(Report.id == report_id, Inspection.org_id == current_user.org_id)
+        .first()
+    )
     if not report or not report.pdf_s3_key:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Report PDF not found")
     return {"url": storage.presigned_get_url(report.pdf_s3_key)}

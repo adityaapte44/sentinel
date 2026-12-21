@@ -10,7 +10,7 @@ the org's own uploaded standards, and write a final PDF report.
 
 This is a portfolio/demo project, not a production deployment. See
 [Known issues](#known-issues-read-before-you-demo-this) before you run it —
-there are a few things that don't work out of the box yet.
+several features are only partly built.
 
 ## Tech stack
 
@@ -54,13 +54,10 @@ Upload (video/photo/360°)
   → Defect + Report rows persisted, PDF rendered, notifications fired
 ```
 
-Every agent node is wrapped in its own try/except: if a call fails, that node
-logs the error and the pipeline continues with a sensible fallback rather than
-losing the run. That resilience mechanism is real and was verified directly —
-see [What actually works](#what-actually-works) below. Right now, though, it's
-papering over a real bug (see [Known issues](#known-issues-read-before-you-demo-this)),
-not just a missing API key — so "the pipeline completes" is not proof the AI
-agents are producing real output yet.
+Every agent node is wrapped in its own try/except: if a call fails (or there is
+no `OPENAI_API_KEY`), that node logs the error and the pipeline continues with
+fallback text rather than losing the run. So "the pipeline completes" is not
+proof the AI agents produced real output.
 
 ## Vision pipeline: real today, GPU-ready for tomorrow
 
@@ -71,12 +68,12 @@ container image. Each is wired up behind a small adapter interface
 loads the real model when `ENABLE_GPU_MODELS=true` and weight paths are
 configured, and otherwise falls back to a working classical-CV implementation:
 
-- **Detection** — Canny edge + Hough-style contour analysis for cracks, HSV
-  color thresholding for rust/corrosion.
+- **Detection** — Canny edge + contour analysis for cracks, HSV color
+  thresholding for rust/corrosion. The crack rule only accepts long, thin,
+  roughly horizontal or vertical shapes, so diagonal or winding cracks are missed.
 - **Segmentation** — GrabCut refinement of each detection's bounding box.
 - **Grounding (open-vocabulary)** — disabled by default; falls back to the
-  Vision Agent's own multimodal reasoning over the raw frame (which itself
-  doesn't work right now — see Known issues).
+  Vision Agent's own multimodal reasoning over the detected region.
 - **Depth** — disabled by default; measurement falls back to a configured
   `mm_per_pixel` scale or flags results as uncalibrated (pixel-only).
 - **OCR** — EasyOCR for asset tags/nameplates/gauge readings, lazily imported
@@ -92,10 +89,8 @@ Agent**, **Risk Assessor**, **Recommendation Agent**, **Compliance Agent**
 (retrieves from your uploaded standards via pgvector), **Report Writer**, and
 the **Coordinator** that sequences them. Each node calls
 `client.responses.create(...)` (the OpenAI Responses API) for structured,
-JSON-schema-validated output. **This currently cannot succeed even with a
-valid API key** — see [Known issues](#known-issues-read-before-you-demo-this).
-The graph, prompts, and JSON schemas are otherwise real and reasonably
-well-designed; it's a dependency-pin bug away from working.
+JSON-schema-validated output. The request format has been checked against a mock
+of the API, but not yet with a real key.
 
 ## RAG (engineering standards Q&A)
 
@@ -104,38 +99,30 @@ bridge manuals, building codes, or maintenance procedures (PDF or text) in the
 **Knowledge Base** page. Documents are chunked and queued for embedding
 (`text-embedding-3-large` by default) into pgvector. The Compliance Agent and
 the standalone Q&A chat retrieve against this store. Chunking works today;
-embedding requires a valid `OPENAI_API_KEY` (the embeddings call is a separate,
-unaffected SDK method from the Responses API bug above).
+embedding requires a valid `OPENAI_API_KEY`.
 
 ## Getting started
 
-### Option A — Docker for the backend, native for the frontend
-
-**There is no `frontend/Dockerfile`.** `docker compose up --build` will fail
-trying to build the `frontend` service. Bring up everything except the
-frontend with Docker, then run the frontend with `npm` directly:
+### Option A — Docker
 
 ```bash
-cp .env.example .env   # fill in OPENAI_API_KEY if you want to test the AI agents (see Known issues)
-docker compose up --build db redis minio backend worker
+cp .env.example .env   # fill in OPENAI_API_KEY to use the AI agents
+docker compose up --build
 ```
 
 This brings up Postgres+pgvector, Redis, MinIO, and the FastAPI backend
 (which runs `scripts/init_db.py` on boot to create the schema and storage
-bucket) and a Celery worker.
+bucket), a Celery worker, and the frontend. All ports
+are bound to `127.0.0.1`, because the bundled passwords are public.
+
+Before exposing this anywhere, set `ENV=production` and a real `SECRET_KEY`
+(`openssl rand -hex 32`); the API refuses to start with the placeholder key
+outside development.
 
 Seed demo data (an org, one user per role, and six sample assets):
 
 ```bash
 docker compose exec backend python scripts/seed_demo.py
-```
-
-Then, in a separate terminal:
-
-```bash
-cd frontend
-npm install
-npm run dev
 ```
 
 Visit `http://localhost:3000`. Demo login: any of `admin@sentinel.demo`,
@@ -160,7 +147,7 @@ export S3_ENDPOINT_URL=http://localhost:9000 S3_ACCESS_KEY=sentinel S3_SECRET_KE
 python scripts/init_db.py
 python scripts/seed_demo.py
 uvicorn app.main:app --reload
-celery -A app.workers.celery_app worker --loglevel=info   # separate terminal
+celery -A app.workers.celery_app worker --loglevel=info   # separate terminal; on macOS add --pool=solo
 ```
 
 Frontend:
@@ -171,13 +158,16 @@ npm install
 npm run dev
 ```
 
-You'll need Postgres 17+ with the `pgvector` extension, Redis, and an
+The frontend calls `http://localhost:8000/api/v1` unless `NEXT_PUBLIC_API_URL`
+(for example in `frontend/.env.local`) says otherwise.
+
+You'll need Postgres 16+ with the `pgvector` extension, Redis, and an
 S3-compatible store (MinIO works well locally) reachable at the URLs above.
 
 ### Running tests
 
 ```bash
-cd backend && pytest app/tests/ -v
+cd backend && pytest app/tests/ -v   # set TEST_DATABASE_URL to an empty pgvector database to include the database tests
 cd frontend && npm run typecheck && npm run lint && npm run build
 ```
 
@@ -206,8 +196,8 @@ configured):
 - Document upload for RAG correctly chunked a sample standard and marked
   itself `failed` (rather than hanging or crashing) when embeddings couldn't
   be generated without an API key.
-- Backend: all 14 `pytest` unit tests pass (detection, measurement, tracking,
-  PDF rendering, embeddings chunking, health check).
+- Backend: all 40 `pytest` tests pass (vision, PDF rendering, the extraction and
+  analysis tasks, and isolation between organizations).
 - Frontend: `tsc --noEmit`, `next lint`, and `next build` all pass clean; the
   dashboard, assets list, and inspection detail pages render real API data
   correctly in the browser.
@@ -227,52 +217,28 @@ for context, not as an unresolved issue):
 
 ## Known issues (read before you demo this)
 
-Found during a pre-publish end-to-end check. None of these are subtle — a
-reviewer clicking around will hit at least one of them quickly.
+1. **The AI agents have not been run against the live OpenAI API.** Only the
+   request and response handling has been tested, against a mock.
 
-1. **No `frontend/Dockerfile`.** `docker compose up --build` fails outright
-   trying to build the `frontend` service. Run the frontend with `npm run dev`
-   / `npm run build && npm start` instead (see Getting Started above).
+2. **Some enterprise features only store their settings.** Scheduled inspections
+   never run, webhooks are never sent, and API keys can't be used to
+   authenticate. Inviting a user sends no email.
 
-2. **The AI agents cannot call OpenAI at all right now, even with a valid
-   `OPENAI_API_KEY`.** `backend/requirements.txt` pins `openai==1.51.0`
-   (September 2024), which predates the Responses API
-   (`client.responses.create(...)`) that every agent node in
-   `app/agents/llm.py` calls. Every node hits
-   `AttributeError: 'OpenAI' object has no attribute 'responses'`, not an
-   auth error. The per-node fallback handling means the pipeline still
-   completes and produces a result (confirmed by testing), but the AI
-   classification/risk/recommendation/report content is placeholder-quality
-   fallback text, not real model output. Fix: bump `openai` to a version
-   with Responses API support and re-verify the request/response shapes in
-   `app/agents/llm.py` still match.
+3. **Measurements in mm assume a fixed scale** (2 mm per pixel) unless calibrated,
+   and are marked `calibrated: false`.
 
-3. **Every image and PDF link shown in the browser is broken under the
-   documented Docker setup.** Presigned S3/MinIO URLs
-   (`app/services/storage.py`) are generated using `S3_ENDPOINT_URL`
-   (`http://minio:9000` — a Docker-internal hostname), which a browser
-   running on the host machine cannot resolve. `S3_PUBLIC_URL` exists in
-   `app/core/config.py` specifically for this purpose but is never actually
-   used anywhere in `storage.py`. Practical effect: the frame explorer's
-   raw/annotated/heatmap images and the "Download PDF Report" button all
-   fail to load in a real browser, even though the underlying files are
-   generated correctly and exist in the bucket (verified directly — the
-   files are there, the API returns 200s, only the presigned URL's hostname
-   is wrong). Fix: use `S3_PUBLIC_URL` (with a separate boto3 client
-   configured with that endpoint) when generating any presigned GET URL that
-   a browser will load directly.
+4. **Adding media to a finished inspection re-analyzes all of it** and replaces its
+   defects, including any status changes made to them.
 
-4. **Alembic is scaffolded but not the source of truth.** `scripts/init_db.py`
-   calls `Base.metadata.create_all()` for a working dev/demo setup out of the
-   box; `backend/alembic/versions/` is empty. Fine for a demo, not fine for
-   a real deployment — generate a real migration history before using this
-   against production data.
+5. **Alembic is scaffolded but not the source of truth.** `scripts/init_db.py`
+   calls `Base.metadata.create_all()`; `backend/alembic/versions/` is empty. The
+   first autogenerated migration needs `CREATE EXTENSION IF NOT EXISTS vector`.
 
-5. **`npm audit` flags a Next.js Server-Function-disclosure advisory** that's
-   only fully patched in Next 16. This app has zero Server Actions/Server
-   Functions (the frontend only talks to the FastAPI backend over plain
-   `fetch`), so the disclosed attack surface doesn't apply — but a Next 16
-   upgrade is reasonable hygiene before anything security-sensitive.
+6. **Next.js 14 has published advisories that are only fixed in 15.5+/16.** This app
+   uses no Server Actions, middleware or image optimization, but upgrade before
+   exposing it publicly.
+
+7. **No login rate limiting, and no size limit on media uploads.**
 
 ## Roles & permissions
 
@@ -286,9 +252,10 @@ each role works.
 
 ## Enterprise features
 
-Audit logs, per-user notifications, scheduled (cron) recurring inspections,
+Working: audit logs, per-user notifications, and CSV export of defects.
+Settings only so far (see Known issues): scheduled (cron) recurring inspections,
 API keys (bcrypt-hashed, shown once), webhooks (`inspection.completed`,
-`defect.critical`, etc.), and CSV export of defects — all under **Search** and
+`defect.critical`, etc.). All under **Search** and
 the **Administration** section of the sidebar. Audit logging was directly
 verified; the rest were reviewed in code but not individually exercised in
 this pass.

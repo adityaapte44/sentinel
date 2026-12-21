@@ -15,8 +15,13 @@ interface FileUploadState {
   error?: string;
 }
 
+// What the analysis worker can decode. Checked by extension because browsers leave
+// file.type empty for some formats, and dropped files bypass the input's accept filter.
+const VIDEO_EXT = /\.(mp4|mov|m4v|avi|mkv|webm)$/i;
+const IMAGE_EXT = /\.(jpe?g|png|webp|bmp|tiff?)$/i;
+
 function inferMediaType(file: File): MediaType {
-  if (file.type.startsWith("video/")) return "video";
+  if (VIDEO_EXT.test(file.name)) return "video";
   if (/360/i.test(file.name)) return "image_360";
   return "photo";
 }
@@ -28,6 +33,7 @@ export function UploadDropzone({ inspectionId, onAllUploaded }: { inspectionId: 
   const startUploads = useCallback(
     (newItems: FileUploadState[]) => {
       newItems.forEach((item, idx) => {
+        if (item.status === "error") return;
         const globalIndex = items.length + idx;
         setItems((prev) => prev.map((p, i) => (i === globalIndex ? { ...p, status: "uploading" } : p)));
 
@@ -50,12 +56,16 @@ export function UploadDropzone({ inspectionId, onAllUploaded }: { inspectionId: 
 
   function handleFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
-    const newItems: FileUploadState[] = Array.from(fileList).map((file) => ({
-      file,
-      mediaType: inferMediaType(file),
-      progress: 0,
-      status: "pending",
-    }));
+    const newItems: FileUploadState[] = Array.from(fileList).map((file) => {
+      const supported = VIDEO_EXT.test(file.name) || IMAGE_EXT.test(file.name);
+      return {
+        file,
+        mediaType: inferMediaType(file),
+        progress: 0,
+        status: supported ? "pending" : "error",
+        error: supported ? undefined : "Unsupported file type",
+      };
+    });
     setItems((prev) => [...prev, ...newItems]);
     startUploads(newItems);
   }
@@ -86,7 +96,10 @@ export function UploadDropzone({ inspectionId, onAllUploaded }: { inspectionId: 
           multiple
           accept="video/*,image/*"
           className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={(e) => {
+            handleFiles(e.target.files);
+            e.target.value = ""; // so picking the same file again retries it
+          }}
         />
       </label>
 
@@ -107,6 +120,7 @@ export function UploadDropzone({ inspectionId, onAllUploaded }: { inspectionId: 
                     style={{ width: `${item.progress}%` }}
                   />
                 </div>
+                {item.error && <p className="mt-1 text-xs text-destructive">{item.error}</p>}
               </div>
               {item.status === "uploading" && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
               {item.status === "done" && <CheckCircle2 className="h-4 w-4 shrink-0 text-severity-low" />}

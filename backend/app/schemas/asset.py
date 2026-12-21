@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.models.enums import AssetType
 
@@ -24,6 +24,13 @@ class AssetUpdate(BaseModel):
     longitude: float | None = None
     address: str | None = None
     metadata_json: dict | None = None
+
+    @field_validator("name", "metadata_json")
+    @classmethod
+    def _not_null(cls, value):
+        if value is None:
+            raise ValueError("must not be null")
+        return value
 
 
 class AssetOut(BaseModel):

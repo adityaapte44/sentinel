@@ -21,11 +21,20 @@ import { formatCurrency, formatDateTime } from "@/lib/utils";
 
 export default function AssetDetailPage() {
   const params = useParams<{ id: string }>();
-  const { data: asset, isLoading } = useAsset(params.id);
+  const { data: asset, error } = useAsset(params.id);
   const { data: inspections } = useInspections({ asset_id: params.id });
   const { data: defects } = useDefects({ asset_id: params.id });
 
-  if (isLoading || !asset) {
+  if (error && !asset) {
+    return (
+      <div>
+        <Topbar title="Asset" />
+        <main className="p-6 text-sm text-muted-foreground">Could not load this asset: {error.message}</main>
+      </div>
+    );
+  }
+
+  if (!asset) {
     return (
       <div>
         <Topbar title="Asset" />

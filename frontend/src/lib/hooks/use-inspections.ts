@@ -33,7 +33,7 @@ export function useInspectionMedia(inspectionId: string | undefined) {
     queryFn: () => api.get<Media[]>(`/inspections/${inspectionId}/media`),
     enabled: !!inspectionId,
     refetchInterval: (query) =>
-      query.state.data?.some((m) => m.status === "processing" || m.status === "uploaded") ? 4000 : false,
+      query.state.data?.some((m) => m.status === "processing") ? 4000 : false,
   });
 }
 

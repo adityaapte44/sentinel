@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import DamageType, Severity, DefectStatus
 
@@ -32,7 +32,14 @@ class DefectOut(BaseModel):
 class DefectUpdate(BaseModel):
     status: DefectStatus | None = None
     severity: Severity | None = None
-    recommended_action: str | None = None
+    recommended_action: str | None = Field(None, max_length=2000)
+
+    @field_validator("status", "severity")
+    @classmethod
+    def _not_null(cls, value):
+        if value is None:
+            raise ValueError("must not be null")
+        return value
 
 
 class DetectionOut(BaseModel):

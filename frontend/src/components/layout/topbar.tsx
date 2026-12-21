@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Bell, LogOut, UserCircle } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api } from "@/lib/api";
@@ -24,6 +24,12 @@ export function Topbar({ title, description, actions }: { title: string; descrip
     queryFn: () => api.get<NotificationItem[]>("/notifications?unread_only=true"),
     enabled: !!user,
     refetchInterval: 30_000,
+  });
+
+  const queryClient = useQueryClient();
+  const markRead = useMutation({
+    mutationFn: (id: string) => api.patch(`/notifications/${id}/read`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
   });
 
   const unreadCount = notifications?.length ?? 0;
@@ -58,6 +64,7 @@ export function Topbar({ title, description, actions }: { title: string; descrip
                   <Link
                     key={n.id}
                     href={n.link ?? "#"}
+                    onClick={() => markRead.mutate(n.id)}
                     className="block rounded-sm px-2 py-2 hover:bg-secondary"
                   >
                     <p className="text-xs font-medium text-foreground">{n.title}</p>

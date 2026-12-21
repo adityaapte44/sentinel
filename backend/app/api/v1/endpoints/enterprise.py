@@ -1,11 +1,12 @@
 import secrets
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user, get_db, require_min_role
 from app.core.security import hash_password
+from app.models.asset import Asset
 from app.models.enterprise import ApiKey, AuditLog, Notification, ScheduledInspection, Webhook
 from app.models.enums import UserRole
 from app.models.user import User
@@ -20,7 +21,7 @@ router = APIRouter(tags=["enterprise"])
 # ---- Audit log ----
 @router.get("/audit-logs", response_model=list[AuditLogOut])
 def list_audit_logs(
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=1000),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_min_role(UserRole.MANAGER)),
 ):
@@ -65,6 +66,13 @@ def create_scheduled(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_min_role(UserRole.MANAGER)),
 ):
+    if not db.query(Asset.id).filter(Asset.id == payload.asset_id, Asset.org_id == current_user.org_id).first():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Asset not found")
+    if payload.assigned_to and not db.query(User.id).filter(
+        User.id == payload.assigned_to, User.org_id == current_user.org_id
+    ).first():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Assignee not found")
+
     scheduled = ScheduledInspection(org_id=current_user.org_id, created_by=current_user.id, **payload.model_dump())
     db.add(scheduled)
     db.commit()

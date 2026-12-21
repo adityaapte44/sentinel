@@ -1,10 +1,14 @@
 """JSON schemas for each agent's structured output (OpenAI Structured Outputs)."""
 
+from app.models.enums import DamageType
+
+DAMAGE_TYPES = [d.value for d in DamageType]
+
 VISION_AGENT_SCHEMA = {
     "type": "object",
     "properties": {
         "is_genuine_defect": {"type": "boolean"},
-        "confirmed_damage_type": {"type": "string"},
+        "confirmed_damage_type": {"type": "string", "enum": DAMAGE_TYPES},
         "description": {"type": "string"},
         "visual_confidence": {"type": "number"},
     },
@@ -17,12 +21,7 @@ DAMAGE_CLASSIFIER_SCHEMA = {
     "properties": {
         "damage_type": {
             "type": "string",
-            "enum": [
-                "concrete_crack", "corrosion", "rust", "leak", "broken_weld", "loose_bolt",
-                "surface_defect", "water_intrusion", "electrical_hotspot", "solar_panel_defect",
-                "roof_damage", "bridge_damage", "road_deterioration", "rail_defect",
-                "missing_material", "other",
-            ],
+            "enum": DAMAGE_TYPES,
         },
         "title": {"type": "string"},
     },

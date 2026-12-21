@@ -4,8 +4,8 @@ agent outputs, with optional multimodal (image) input for the Vision Agent.
 import json
 import logging
 
-from openai import OpenAI
-from tenacity import retry, stop_after_attempt, wait_exponential
+from openai import APIConnectionError, InternalServerError, OpenAI, OpenAIError, RateLimitError
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from app.core.config import settings
 
@@ -16,12 +16,20 @@ _client: OpenAI | None = None
 
 def get_client() -> OpenAI:
     global _client
+    if not settings.OPENAI_API_KEY:
+        raise OpenAIError("OPENAI_API_KEY is not set")
     if _client is None:
         _client = OpenAI(api_key=settings.OPENAI_API_KEY)
     return _client
 
 
-@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=20))
+@retry(
+    # Only failures that can pass on their own; a bad key or request fails the same way every time.
+    retry=retry_if_exception_type((APIConnectionError, InternalServerError, RateLimitError)),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=20),
+    reraise=True,
+)
 def run_structured(
     *,
     system_prompt: str,
@@ -36,7 +44,7 @@ def run_structured(
 
     user_content: list[dict] = [{"type": "input_text", "text": user_text}]
     for url in image_urls or []:
-        user_content.append({"type": "input_image", "image_url": url})
+        user_content.append({"type": "input_image", "image_url": url, "detail": "auto"})
 
     response = client.responses.create(
         model=model or settings.OPENAI_MODEL,

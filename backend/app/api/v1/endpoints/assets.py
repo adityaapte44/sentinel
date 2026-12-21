@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from app.core.deps import get_current_user, get_db, require_min_role
 from app.models.asset import Asset
 from app.models.defect import Defect
-from app.models.enums import UserRole, DefectStatus, Severity
+from app.models.enterprise import ScheduledInspection
+from app.models.enums import AssetType, CLOSED_DEFECT_STATUSES, Severity, UserRole
 from app.models.inspection import Inspection
 from app.models.user import User
 from app.schemas.asset import AssetCreate, AssetOut, AssetSummary, AssetUpdate
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/assets", tags=["assets"])
 
 @router.get("", response_model=list[AssetSummary])
 def list_assets(
-    asset_type: str | None = None,
+    asset_type: AssetType | None = None,
     q: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -33,10 +34,10 @@ def list_assets(
     summaries = []
     for asset in assets:
         open_count = db.query(func.count(Defect.id)).filter(
-            Defect.asset_id == asset.id, Defect.status != DefectStatus.REPAIRED
+            Defect.asset_id == asset.id, Defect.status.not_in(CLOSED_DEFECT_STATUSES)
         ).scalar()
         critical_count = db.query(func.count(Defect.id)).filter(
-            Defect.asset_id == asset.id, Defect.severity == Severity.CRITICAL, Defect.status != DefectStatus.REPAIRED
+            Defect.asset_id == asset.id, Defect.severity == Severity.CRITICAL, Defect.status.not_in(CLOSED_DEFECT_STATUSES)
         ).scalar()
         last_inspection = db.query(func.max(Inspection.completed_at)).filter(Inspection.asset_id == asset.id).scalar()
         risk_score = db.query(func.max(Inspection.overall_risk_score)).filter(Inspection.asset_id == asset.id).scalar()
@@ -101,6 +102,9 @@ def delete_asset(
     asset = db.query(Asset).filter(Asset.id == asset_id, Asset.org_id == current_user.org_id).first()
     if not asset:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Asset not found")
+    for model in (Inspection, ScheduledInspection):
+        if db.query(model.id).filter(model.asset_id == asset.id).first():
+            raise HTTPException(status.HTTP_409_CONFLICT, "Asset has inspections or schedules and cannot be deleted")
     db.delete(asset)
     db.commit()
     log_action(db, user=current_user, action="asset.delete", resource_type="asset", resource_id=str(asset_id))

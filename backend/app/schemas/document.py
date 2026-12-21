@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import DocumentType
 
@@ -20,7 +20,7 @@ class DocumentOut(BaseModel):
 class RagQueryRequest(BaseModel):
     question: str
     doc_types: list[DocumentType] | None = None
-    top_k: int = 6
+    top_k: int = Field(6, ge=1, le=50)
 
 
 class RagCitation(BaseModel):

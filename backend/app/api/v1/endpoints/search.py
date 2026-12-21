@@ -64,7 +64,7 @@ def search_defects(
         assets_by_id = {a.id: a for a in db.query(Asset).filter(Asset.org_id == current_user.org_id).all()}
         results = [
             d for d in results
-            if (a := assets_by_id.get(d.asset_id)) and a.latitude is not None
+            if (a := assets_by_id.get(d.asset_id)) and a.latitude is not None and a.longitude is not None
             and _haversine_km(near_lat, near_lng, a.latitude, a.longitude) <= radius_km
         ]
     return results

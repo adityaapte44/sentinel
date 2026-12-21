@@ -8,7 +8,7 @@ from app.db.session import Base
 import app.models  # noqa: F401 ensures all models are registered on Base.metadata
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))  # configparser treats % as special
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

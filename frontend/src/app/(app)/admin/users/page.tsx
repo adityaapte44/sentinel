@@ -131,7 +131,7 @@ export default function UsersPage() {
                         </DropdownMenuTrigger>
                         <DropdownMenuContent>
                           {Object.entries(ROLE_LABELS).map(([value, label]) => (
-                            <DropdownMenuItem key={value} onClick={() => updateRole.mutate({ userId: u.id, role: value as UserRole })}>
+                            <DropdownMenuItem key={value} onClick={() => updateRole.mutate({ userId: u.id, role: value as UserRole }, { onError: (err) => toast({ title: "Failed to change role", description: err.message, variant: "destructive" }) })}>
                               {label}
                             </DropdownMenuItem>
                           ))}

@@ -14,6 +14,7 @@ import {
   Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/components/ui/toast";
 import { useCreateScheduledInspection, useDeleteScheduledInspection, useScheduledInspections } from "@/lib/hooks/use-enterprise";
 import { useAssets } from "@/lib/hooks/use-assets";
 import { formatDateTime } from "@/lib/utils";
@@ -26,6 +27,7 @@ const CRON_PRESETS = [
 ];
 
 export default function ScheduledInspectionsPage() {
+  const { toast } = useToast();
   const { data: scheduled } = useScheduledInspections();
   const { data: assets } = useAssets();
   const createScheduled = useCreateScheduledInspection();
@@ -40,9 +42,13 @@ export default function ScheduledInspectionsPage() {
 
   async function onCreate(e: FormEvent) {
     e.preventDefault();
-    await createScheduled.mutateAsync({ asset_id: assetId, cron_expression: cron, notes: notes || undefined });
-    setOpen(false);
-    setNotes("");
+    try {
+      await createScheduled.mutateAsync({ asset_id: assetId, cron_expression: cron, notes: notes || undefined });
+      setOpen(false);
+      setNotes("");
+    } catch (err) {
+      toast({ title: "Failed to create schedule", description: err instanceof Error ? err.message : undefined, variant: "destructive" });
+    }
   }
 
   return (
@@ -134,7 +140,7 @@ export default function ScheduledInspectionsPage() {
                       <Badge variant={s.is_active ? "success" : "secondary"}>{s.is_active ? "Active" : "Paused"}</Badge>
                     </TableCell>
                     <TableCell>
-                      <button onClick={() => deleteScheduled.mutate(s.id)} className="text-muted-foreground hover:text-destructive">
+                      <button onClick={() => deleteScheduled.mutate(s.id, { onError: (err) => toast({ title: "Failed to delete schedule", description: err.message, variant: "destructive" }) })} className="text-muted-foreground hover:text-destructive">
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </TableCell>

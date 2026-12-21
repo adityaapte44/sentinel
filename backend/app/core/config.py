@@ -2,7 +2,12 @@
 from functools import lru_cache
 from typing import List
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# Published in this repo, so anyone could forge a login token signed with them.
+PLACEHOLDER_SECRET_KEYS = {"", "change-me-in-production", "change-me-to-a-long-random-string"}
 
 
 class Settings(BaseSettings):
@@ -32,7 +37,7 @@ class Settings(BaseSettings):
     S3_BUCKET: str = "sentinel-media"
     S3_REGION: str = "us-east-1"
     S3_USE_SSL: bool = False
-    S3_PUBLIC_URL: str = "http://localhost:9000"
+    S3_PUBLIC_URL: str = ""  # address browsers use, if different from S3_ENDPOINT_URL
 
     # AI
     OPENAI_API_KEY: str = ""
@@ -48,6 +53,12 @@ class Settings(BaseSettings):
     GROUNDING_DINO_CONFIG: str = ""
     GROUNDING_DINO_WEIGHTS: str = ""
     DEPTH_ANYTHING_WEIGHTS: str = ""
+
+    @model_validator(mode="after")
+    def _require_real_secret_key(self) -> "Settings":
+        if self.ENV != "development" and self.SECRET_KEY in PLACEHOLDER_SECRET_KEYS:
+            raise ValueError("Set SECRET_KEY to a random value (openssl rand -hex 32) when ENV is not 'development'")
+        return self
 
 
 @lru_cache
